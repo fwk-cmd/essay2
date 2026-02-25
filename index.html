@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>學生作文 AI 批閱系統 - DeepSeek 整合版</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    
+    <script type="module">
+        // ==========================================
+        // 請在此處填入您的 DeepSeek API Key
+        // 獲取網址：https://platform.deepseek.com/
+        const dsApiKey = "sk-6434b5a35caf44e4a476b95f49e4bcc4"; 
+        // ==========================================
+
+        let selectedBase64Image = null;
+
+        // 處理影像上傳或拍照
+        window.handleUpload = (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                selectedBase64Image = e.target.result;
+                document.getElementById('imagePreview').src = e.target.result;
+                document.getElementById('imagePreviewContainer').classList.remove('hidden');
+                document.getElementById('uploadPrompt').classList.add('hidden');
+            };
+            reader.readAsDataURL(file);
+        };
+
+        // 本地 OCR 辨識
+        window.runOCR = async () => {
+            if (!selectedBase64Image) return alert("請先拍照或上傳影像");
+            setLoading(true, "本地 AI 正在辨識文字...");
+            try {
+                const worker = await Tesseract.createWorker('chi_tra+eng');
+                const ret = await worker.recognize(selectedBase64Image);
+                // 清理辨識出的文字，移除過多換行
+                const cleanedText = ret.data.text.replace(/\n\s*\n/g, '\n');
+                document.getElementById('ocrResult').value = cleanedText;
+                await worker.terminate();
+            } catch (e) { 
+                alert("辨識發生錯誤，請檢查網路連線。"); 
+            } finally { 
+                setLoading(false); 
+            }
+        };
+
+        // 連接 DeepSeek API 執行分析
+        window.runAnalyze = async () => {
+            const text = document.getElementById('ocrResult').value;
+            if (!text.trim()) return alert("請先辨識或輸入作文內容");
+
+            if (!dsApiKey) {
+                alert("請先在程式碼中填入 DeepSeek API Key 才能執行真實分析！");
+                return;
+            }
+
+            setLoading(true, "DeepSeek AI 老師批閱中...");
+            
+            try {
+                // 指數補償重試機制 (Exponential Backoff)
+                const fetchWithRetry = async (url, options, retries = 5, backoff = 1000) => {
+                    try {
+                        const res = await fetch(url, options);
+                        if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+                        return res;
+                    } catch (e) {
+                        if (retries > 0) {
+                            await new Promise(resolve => setTimeout(resolve, backoff));
+                            return fetchWithRetry(url, options, retries - 1, backoff * 2);
+                        }
+                        throw e;
+                    }
+                };
+
+                const response = await fetchWithRetry("https://api.deepseek.com/chat/completions", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Authorization": `Bearer ${dsApiKey}`
+                    },
+                    body: JSON.stringify({
+                        model: "deepseek-chat",
+                        messages: [
+                            { 
+                                role: "system", 
+                                content: "你是一位資深國文老師。請針對學生作文提供深度分析，並嚴格以 JSON 格式回傳，不要包含任何 Markdown 標籤或額外文字。JSON 格式：{ \"summary\": \"總評內容，需包含對文章主旨的評價\", \"scores\": { \"content\": 0-10, \"rhetoric\": 0-10, \"structure\": 0-10 }, \"suggestions\": [\"建議1\", \"建議2\", \"建議3\"] }。" 
+                            },
+                            { role: "user", content: `作文內容：\n${text}` }
+                        ],
+                        response_format: { type: 'json_object' },
+                        temperature: 0.7
+                    })
+                });
+
+                const data = await response.json();
+                if (data.error) throw new Error(data.error.message);
+                
+                const result = JSON.parse(data.choices[0].message.content);
+                renderResult(result);
+            } catch (e) { 
+                console.error(e);
+                alert("分析失敗，請檢查 API Key 是否有餘額或網路是否穩定。"); 
+            } finally { 
+                setLoading(false); 
+            }
+        };
+
+        function renderResult(data) {
+            document.getElementById('resultArea').classList.remove('hidden');
+            document.getElementById('emptyTip').classList.add('hidden');
+            document.getElementById('resSummary').innerText = data.summary;
+            document.getElementById('resContent').innerText = `${data.scores.content}/10`;
+            document.getElementById('resRhetoric').innerText = `${data.scores.rhetoric}/10`;
+            document.getElementById('resStructure').innerText = `${data.scores.structure}/10`;
+            document.getElementById('resList').innerHTML = data.suggestions.map(s => `<li>${s}</li>`).join('');
+            document.getElementById('resultArea').scrollIntoView({ behavior: 'smooth' });
+        }
+
+        function setLoading(show, msg) {
+            document.getElementById('loader').classList.toggle('hidden', !show);
+            document.getElementById('loaderMsg').innerText = msg;
+        }
+    </script>
+</head>
+<body class="bg-slate-50 min-h-screen text-slate-800 font-sans">
+    <div class="max-w-4xl mx-auto px-4 py-12">
+        <header class="text-center mb-12">
+            <h1 class="text-4xl font-black text-slate-900 tracking-tight">學生作文 AI 批閱系統</h1>
+            <div class="mt-4">
+                <span class="px-4 py-1.5 bg-indigo-600 text-white text-xs font-bold rounded-full shadow-lg shadow-indigo-100">
+                    DeepSeek v3 核心已連線
+                </span>
+            </div>
+        </header>
+
+        <div class="grid lg:grid-cols-2 gap-8">
+            <!-- 左側操作 -->
+            <div class="space-y-6">
+                <div class="bg-white p-6 rounded-3xl shadow-sm border border-slate-200">
+                    <h2 class="text-lg font-bold mb-4 flex items-center gap-2 text-slate-700">
+                        <span class="flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-xs text-slate-500">1</span>
+                        拍照與辨識
+                    </h2>
+                    <div class="grid grid-cols-1 gap-4">
+                        <div onclick="document.getElementById('fileIn').click()" class="border-2 border-dashed border-slate-200 rounded-2xl aspect-video flex flex-col items-center justify-center bg-slate-50 hover:bg-indigo-50 hover:border-indigo-200 transition-all cursor-pointer overflow-hidden group">
+                            <input type="file" id="fileIn" accept="image/*" capture="environment" class="hidden" onchange="handleUpload(event)">
+                            <div id="imagePreviewContainer" class="hidden w-full h-full">
+                                <img id="imagePreview" class="w-full h-full object-contain p-2">
+                            </div>
+                            <div id="uploadPrompt" class="text-center text-slate-400 p-6 group-hover:scale-110 transition-transform">
+                                <div class="text-4xl mb-2">📸</div>
+                                <p class="text-xs font-bold text-slate-600">點擊拍照或上傳</p>
+                                <p class="text-[10px] mt-1">本地 OCR 辨識，不消耗流量</p>
+                            </div>
+                        </div>
+                        <textarea id="ocrResult" class="w-full p-4 bg-slate-50 border border-slate-100 rounded-2xl text-sm min-h-[220px] outline-none focus:ring-2 focus:ring-indigo-500 transition-all leading-relaxed" placeholder="文字辨識結果將出現在此，您也可以手動修改錯誤..."></textarea>
+                    </div>
+                    <button onclick="runOCR()" class="w-full mt-4 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-2xl shadow-lg shadow-indigo-100 transition-all active:scale-95">執行文字辨識</button>
+                </div>
+                <button onclick="runAnalyze()" class="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-2xl shadow-lg shadow-emerald-100 transition-all active:scale-95 flex items-center justify-center gap-2">
+                    <span class="text-lg">✍️</span> 生成 DeepSeek 批閱報告
+                </button>
+            </div>
+
+            <!-- 右側報告 -->
+            <div class="space-y-6">
+                <div id="resultArea" class="hidden bg-white p-8 rounded-3xl shadow-xl border border-slate-100 sticky top-10">
+                    <h3 class="text-2xl font-black text-slate-900 mb-6 flex items-center gap-2">
+                        <span class="text-indigo-600">|</span> 批閱報告
+                    </h3>
+                    
+                    <div class="mb-8">
+                        <h4 class="text-[10px] font-black text-slate-400 uppercase mb-2 tracking-[0.2em]">教師總評</h4>
+                        <p id="resSummary" class="text-slate-700 text-sm leading-relaxed font-medium bg-slate-50 p-4 rounded-2xl"></p>
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-3 mb-8">
+                        <div class="bg-white p-4 rounded-2xl text-center border border-slate-100 shadow-sm">
+                            <p class="text-[9px] text-slate-400 font-bold mb-1 uppercase">內容</p>
+                            <p id="resContent" class="text-xl font-black text-blue-600"></p>
+                        </div>
+                        <div class="bg-white p-4 rounded-2xl text-center border border-slate-100 shadow-sm">
+                            <p class="text-[9px] text-slate-400 font-bold mb-1 uppercase">修辭</p>
+                            <p id="resRhetoric" class="text-xl font-black text-indigo-600"></p>
+                        </div>
+                        <div class="bg-white p-4 rounded-2xl text-center border border-slate-100 shadow-sm">
+                            <p class="text-[9px] text-slate-400 font-bold mb-1 uppercase">結構</p>
+                            <p id="resStructure" class="text-xl font-black text-emerald-600"></p>
+                        </div>
+                    </div>
+
+                    <div class="pt-6 border-t border-slate-100">
+                        <h4 class="font-bold text-slate-800 mb-4 text-sm flex items-center gap-2">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-amber-500" viewBox="0 0 20 20" fill="currentColor">
+                                <path d="M11 3a1 1 0 10-2 0v1a1 1 0 102 0V3zM15.657 5.757a1 1 0 00-1.414-1.414l-.707.707a1 1 0 001.414 1.414l.707-.707zM18 10a1 1 0 100-2h-1a1 1 0 100 2h1zM5.05 6.464A1 1 0 106.464 5.05l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM5 10a1 1 0 10-2 0v1a1 1 0 100 2h1a1 1 0 100-2V10zM14.243 14.243a1 1 0 101.414-1.414l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM11 16a1 1 0 10-2 0v1a1 1 0 102 0v-1zM4.464 14.95a1 1 0 101.414 1.414l.707-.707a1 1 0 00-1.414-1.414l-.707.707z" />
+                            </svg>
+                            優化建議
+                        </h4>
+                        <ul id="resList" class="text-xs text-slate-600 space-y-3 list-disc pl-5 font-medium leading-relaxed"></ul>
+                    </div>
+                </div>
+
+                <div id="emptyTip" class="bg-slate-100 border-2 border-dashed border-slate-200 rounded-[2rem] p-20 text-center text-slate-400">
+                    <div class="text-3xl mb-4 opacity-50">📋</div>
+                    <p class="text-sm font-medium">辨識文字後發送<br>由 AI 老師為您批閱</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 載入中遮罩 -->
+    <div id="loader" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-md z-50 flex flex-col items-center justify-center p-6 text-center">
+        <div class="bg-white p-10 rounded-[2.5rem] shadow-2xl flex flex-col items-center max-w-xs w-full">
+            <div class="animate-spin rounded-full h-10 w-10 border-b-2 border-indigo-600 mb-6"></div>
+            <p id="loaderMsg" class="text-slate-800 font-black text-lg"></p>
+            <p class="text-slate-400 text-[10px] mt-4 leading-relaxed">提示：如果辨識結果不佳，您可以先手動微調文字再送出分析。</p>
+        </div>
+    </div>
+</body>
+</html>
